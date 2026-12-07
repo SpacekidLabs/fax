@@ -1,0 +1,106 @@
+name: Windows
+
+# Builds the Windows (x64) VST3 + CLAP and checks the VST3 with pluginval.
+# The zip is kept as a download on the run's page (Actions → Windows → the run → Artifacts),
+# for testing on Windows before it goes on a release. Pushes to main and windows-build also put it on the
+# "windows-test" pre-release. The repository is private, so testers get it from spacekidlabs.com/alpha,
+# which fetches it with the site's GitHub token after the alpha password.
+# Unsigned: no code-signing certificate.
+
+on:
+  push:
+    branches: ["main", "windows-build"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the "windows-test" pre-release
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96.1
+      - uses: Swatinem/rust-cache@v2
+
+      # Doesn't block the tester zip; a failure's output goes on the run's summary page (public, unlike the log).
+      - name: Test
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+            { echo '### Tests failed on Windows'; echo '```'; grep -E -A12 'panicked|^failures:|FAILED|error\[' "$RUNNER_TEMP/test.log" | head -150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Build the VST3 and CLAP
+        run: |
+          cargo build --release --locked --lib
+          mkdir -p dist/FAX.vst3/Contents/x86_64-win
+          cp target/release/fax.dll dist/FAX.vst3/Contents/x86_64-win/FAX.vst3
+          cp target/release/fax.dll dist/FAX.clap
+
+      - name: Run pluginval on the VST3
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \
+            "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_Windows.zip"
+          unzip -q -o "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"
+          "$RUNNER_TEMP/pluginval/pluginval.exe" \
+            --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 300000 \
+            --validate "$(cygpath -w "$PWD/dist/FAX.vst3")" 2>&1 | tee "$RUNNER_TEMP/pluginval.log" || {
+            { echo '### pluginval failed on Windows'; echo '```'; tail -80 "$RUNNER_TEMP/pluginval.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Make the zip
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          NAME="FAX-$VERSION-windows-x64"
+          mkdir -p "target/zip/$NAME"
+          cp -R dist/FAX.vst3 dist/FAX.clap "target/zip/$NAME/"
+          cat > "target/zip/$NAME/INSTALL.txt" <<'EOF'
+          FAX for Windows (64-bit) - SpaceKidLabs
+
+          Copy the plugin you want into your plug-in folder, then rescan plug-ins in your DAW:
+
+            FAX.vst3  ->  C:\Program Files\Common Files\VST3\
+            FAX.clap  ->  C:\Program Files\Common Files\CLAP\
+
+          The plugins are not code-signed. If Windows blocks the zip, right-click it,
+          choose Properties, tick "Unblock" and press OK before unzipping.
+          EOF
+          sed -i 's/$/\r/' "target/zip/$NAME/INSTALL.txt"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          # No version in the zip's name, so links to it (spacekidlabs.com/beta) survive a version bump.
+          (cd target/zip && 7z a -tzip -bso0 "FAX-windows-x64.zip" "$NAME")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: target/zip/${{ env.NAME }}
+          if-no-files-found: error
+
+      - name: Put the zip on the windows-test pre-release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/windows-build'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-test
+          name: Windows test build
+          prerelease: true
+          body: "Untested Windows (64-bit) build for testers, rebuilt on every change. Not a release yet. Unzip it and follow INSTALL.txt."
+          files: target/zip/FAX-windows-x64.zip
+          fail_on_unmatched_files: true

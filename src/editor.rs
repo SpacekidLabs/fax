@@ -1,0 +1,523 @@
+//! FAX's window (fax#5): the received pages print on two strips of thermal paper (left and
+//! right line) as the sound plays, newest line at the print head on top. Low notes on the
+//! left of each strip, high on the right. Under them the knobs, in three boxes: scanner,
+//! phone line, out. Preset header: ‹ preset › Save / Random, like the sister plugins.
+//!
+//! Laid out at 900 × 560 points and zoomed to the window.
+
+use crate::fax::{BINS, N};
+use crate::presets::{self, Library, Preset, FACTORY};
+use crate::update_check::{BannerStyle, UpdateCheck};
+use crate::{FaxParams, Shared, PAPER_DOTS};
+use nih_plug::prelude::*;
+use nih_plug_egui::{create_egui_editor, egui::*, EguiState};
+use std::sync::{atomic::Ordering::Relaxed, Arc};
+use std::time::Duration;
+
+pub const WIDTH: f32 = 900.;
+pub const HEIGHT: f32 = 560.;
+const MIN_WIDTH: f32 = 720.;
+const MAX_WIDTH: f32 = 1800.;
+
+// Family colours (as GENDY / BIRD).
+const BG: Color32 = Color32::from_rgb(251, 247, 229);
+const PANEL: Color32 = Color32::from_rgb(240, 237, 226);
+const INK: Color32 = Color32::from_rgb(24, 35, 42);
+const MUTED: Color32 = Color32::from_rgb(110, 118, 120);
+const BLUE: Color32 = Color32::from_rgb(125, 215, 247);
+const CORAL: Color32 = Color32::from_rgb(255, 165, 132);
+const MINT: Color32 = Color32::from_rgb(166, 244, 183);
+const RED: Color32 = Color32::from_rgb(214, 84, 60);
+// Thermal paper and its ink.
+const PAPER: Color32 = Color32::from_rgb(246, 245, 240);
+const THERMAL: Color32 = Color32::from_rgb(38, 42, 56);
+
+// ---------------------------------------------------------------- layout
+const PRESET: [f32; 4] = [420., 18., 300., 30.];
+const SAVE: [f32; 4] = [728., 18., 64., 30.];
+const RANDOM: [f32; 4] = [800., 18., 80., 30.];
+const STRIPS: [[f32; 4]; 2] = [[36., 80., 400., 296.], [464., 80., 400., 296.]];
+/// Paper lines shown (each 2 pt tall would be 148; 1.5 pt → about a second of sound).
+const SHOWN: usize = 196;
+const BOX_Y: f32 = 396.;
+const BOX_H: f32 = 148.;
+const KNOB_Y: f32 = 462.;
+
+#[derive(Default)]
+enum Popup {
+    #[default]
+    None,
+    Menu,
+    Save(String),
+}
+
+struct View {
+    paper: [Option<TextureHandle>; 2],
+    pixels: Vec<Color32>,
+    line: [bool; PAPER_DOTS],
+    library: Library,
+    popup: Popup,
+    /// The preset as loaded, to tell when a knob has moved since.
+    loaded: Option<Preset>,
+    rng: crate::fax::Rng,
+    #[cfg(feature = "demo")]
+    demo_applied: bool,
+}
+
+pub fn create(p: Arc<FaxParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
+    let window = p.editor_state.clone();
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1);
+    let view = View {
+        paper: [None, None],
+        pixels: vec![PAPER; PAPER_DOTS * SHOWN],
+        line: [false; PAPER_DOTS],
+        library: Library::user(),
+        popup: Popup::None,
+        loaded: None,
+        rng: crate::fax::Rng::new(seed),
+        #[cfg(feature = "demo")]
+        demo_applied: false,
+    };
+    create_egui_editor(
+        p.editor_state.clone(),
+        (view, UpdateCheck::new("fax", "FAX", env!("CARGO_PKG_VERSION"))),
+        |ctx, _| style(ctx),
+        move |ctx, setter, (view, update)| {
+            ctx.request_repaint_after(Duration::from_millis(30));
+            let zoom = zoom_for(window.size().0);
+            if (ctx.zoom_factor() - zoom).abs() > f32::EPSILON {
+                ctx.set_zoom_factor(zoom);
+            }
+            #[cfg(feature = "demo")]
+            if !view.demo_applied {
+                view.demo_applied = true;
+                if let Some(q) = std::env::var("FAX_PRESET").ok().and_then(|n| FACTORY.iter().find(|q| q.name == n)) {
+                    presets::apply(setter, &p, q);
+                }
+            }
+            if view.loaded.is_none() {
+                let name = p.preset.read().map(|n| n.trim_end_matches('*').to_string()).unwrap_or_default();
+                view.loaded = find(&view.library, &name).or_else(|| Some(presets::capture(&p)));
+            }
+            paint_paper(ctx, &shared, view);
+            CentralPanel::default().frame(Frame::NONE.fill(BG)).show(ctx, |ui| show(ui, setter, &p, &shared, view));
+            resize_corner(ctx, &window);
+            update.show(ctx, BannerStyle { fill: PANEL, ink: INK, accent: RED, line: MUTED });
+        },
+    )
+}
+
+fn find(library: &Library, name: &str) -> Option<Preset> {
+    FACTORY.iter().find(|q| q.name == name).cloned().or_else(|| library.entries.iter().find(|e| e.name == name).map(|e| e.preset.clone()))
+}
+
+fn style(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert("grotesk".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/space-grotesk-latin-700-normal.ttf"))));
+    fonts.font_data.insert("jbmono".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/jetbrains-mono-latin-500-normal.ttf"))));
+    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "grotesk".into());
+    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jbmono".into());
+    ctx.set_fonts(fonts);
+    let mut style = (*ctx.style()).clone();
+    style.visuals = Visuals::light();
+    style.visuals.override_text_color = Some(INK);
+    style.visuals.panel_fill = BG;
+    style.visuals.window_fill = BG;
+    style.visuals.window_stroke = Stroke::new(1.5, INK);
+    style.visuals.extreme_bg_color = Color32::WHITE;
+    style.visuals.selection.bg_fill = BLUE;
+    style.visuals.selection.stroke = Stroke::new(1., INK);
+    ctx.set_style(style);
+}
+
+/// The paper strips as textures: the newest SHOWN lines, newest on top.
+fn paint_paper(ctx: &Context, shared: &Shared, view: &mut View) {
+    let printed = shared.printed.load(Relaxed);
+    for ch in 0..2 {
+        for row in 0..SHOWN {
+            let px = &mut view.pixels[row * PAPER_DOTS..(row + 1) * PAPER_DOTS];
+            if (row as u64) < printed {
+                shared.line(ch, printed - 1 - row as u64, &mut view.line);
+                for (o, &ink) in px.iter_mut().zip(view.line.iter()) {
+                    *o = if ink { THERMAL } else { PAPER };
+                }
+            } else {
+                px.fill(PAPER);
+            }
+        }
+        let image = ColorImage { size: [PAPER_DOTS, SHOWN], pixels: view.pixels.clone() };
+        match &mut view.paper[ch] {
+            Some(t) => t.set(image, TextureOptions::NEAREST),
+            None => view.paper[ch] = Some(ctx.load_texture(format!("paper{ch}"), image, TextureOptions::NEAREST)),
+        }
+    }
+}
+
+/// Points → this frame's screen.
+struct At(Vec2);
+impl At {
+    fn r(&self, [x, y, w, h]: [f32; 4]) -> Rect {
+        Rect::from_min_size(pos2(x, y) + self.0, vec2(w, h))
+    }
+    fn p(&self, x: f32, y: f32) -> Pos2 {
+        pos2(x, y) + self.0
+    }
+}
+
+fn mono(ui: &Ui, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) -> Rect {
+    ui.painter().text(pos, align, s, FontId::monospace(size), color)
+}
+
+fn button(ui: &Ui, rect: Rect, id: &str, label: &str) -> Response {
+    let r = ui.interact(rect, Id::new(id), Sense::click());
+    let fill = if r.is_pointer_button_down_on() { BLUE } else if r.hovered() { PANEL } else { Color32::WHITE };
+    ui.painter().rect(rect, 4, fill, Stroke::new(1.5, INK), StrokeKind::Inside);
+    mono(ui, rect.center(), Align2::CENTER_CENTER, label, 11., INK);
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    r
+}
+
+fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view: &mut View) {
+    let at = At(ui.max_rect().min.to_vec2());
+
+    // ---- title
+    ui.painter().text(at.p(30., 33.), Align2::LEFT_CENTER, "FAX", FontId::proportional(30.), INK);
+    mono(ui, at.p(102., 27.), Align2::LEFT_CENTER, "SOUND → PICTURE → PHONE LINE → PAPER → SOUND", 8.5, MUTED);
+    mono(ui, at.p(102., 41.), Align2::LEFT_CENTER, &format!("SPACEKIDLABS · V{}", env!("CARGO_PKG_VERSION")), 8.5, MUTED);
+
+    header(ui, &at, setter, p, view);
+
+    // ---- paper
+    let stereo = shared.channels.load(Relaxed) >= 2;
+    let strips: Vec<(usize, Rect, &str)> = if stereo {
+        vec![(0, at.r(STRIPS[0]), "LEFT LINE"), (1, at.r(STRIPS[1]), "RIGHT LINE")]
+    } else {
+        vec![(0, Rect::from_center_size(at.p(WIDTH / 2., STRIPS[0][1] + STRIPS[0][3] / 2.), vec2(STRIPS[0][2], STRIPS[0][3])), "LINE")]
+    };
+    for (ch, rect, label) in strips {
+        mono(ui, rect.left_top() + vec2(0., -7.), Align2::LEFT_BOTTOM, label, 9., MUTED);
+        if let Some(t) = &view.paper[ch] {
+            ui.painter().image(t.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+        }
+        ui.painter().rect_stroke(rect, 0, Stroke::new(1., MUTED), StrokeKind::Outside);
+        // The print head: where the newest line comes out.
+        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(3., INK));
+        // Where some pitches fall across the line (at 48 kHz).
+        for (hz, name) in [(100., "100"), (1000., "1k"), (10_000., "10k")] {
+            let x = rect.left() + place(hz) * rect.width();
+            ui.painter().line_segment([pos2(x, rect.bottom()), pos2(x, rect.bottom() + 4.)], Stroke::new(1., MUTED));
+            mono(ui, pos2(x, rect.bottom() + 5.), Align2::CENTER_TOP, name, 8., MUTED);
+        }
+        mono(ui, rect.right_bottom() + vec2(0., 5.), Align2::RIGHT_TOP, "Hz", 8., MUTED);
+    }
+
+    // ---- knobs
+    let boxes: [(&str, [f32; 2], Color32); 3] = [("SCANNER", [20., 200.], BLUE), ("PHONE LINE", [232., 436.], CORAL), ("OUT", [680., 200.], MINT)];
+    for (title, [x, w], _) in boxes {
+        let r = at.r([x, BOX_Y, w, BOX_H]);
+        ui.painter().rect(r, 6, PANEL, Stroke::new(1.5, INK), StrokeKind::Inside);
+        mono(ui, r.left_top() + vec2(12., 14.), Align2::LEFT_CENTER, title, 10., INK);
+    }
+    let pct = |f: &FloatParam| format!("{:.0} %", f.value());
+    let knobs: [(&FloatParam, &str, f32, Color32, String, &str); 8] = [
+        (&p.dither, "DITHER", 70., BLUE, pct(&p.dither), "Hard threshold (0 %) to dotted dither (100 %)"),
+        (&p.resolution, "RESOLUTION", 170., BLUE, resolution_text(p.resolution.value()), "Coarse (0 %) to Fine (100 %): dots per line and lines per second"),
+        (&p.noise, "LINE NOISE", 287., CORAL, pct(&p.noise), "Hiss and crackle on the phone line"),
+        (&p.dropouts, "DROPOUTS", 396., CORAL, pct(&p.dropouts), "The line cuts out: blank tears, and the receiver loses its place"),
+        (&p.skew, "SKEW", 505., CORAL, pct(&p.skew), "The receiver's clock drifts: the page slants, pitch slides round"),
+        (&p.feed, "PAPER FEED", 614., CORAL, pct(&p.feed), "The paper motor slips: lines repeat or are skipped"),
+        (&p.mix, "MIX", 730., MINT, pct(&p.mix), "Dry (0 %) to what came back (100 %)"),
+        (&p.output, "OUTPUT", 830., MINT, format!("{:+.1} dB", nih_plug::util::gain_to_db(p.output.value())), "Output level"),
+    ];
+    for (param, label, x, color, value, hint) in knobs {
+        knob(ui, setter, param, at.p(x, KNOB_Y), label, &value, color, hint);
+    }
+}
+
+fn resolution_text(v: f32) -> String {
+    let (dots, hold) = crate::fax::resolution(v / 100.);
+    if hold > 1 {
+        format!("{dots} dots ÷{hold}")
+    } else {
+        format!("{dots} dots")
+    }
+}
+
+/// Where `hz` sits across a line (0..1), at 48 kHz.
+fn place(hz: f32) -> f32 {
+    let bin = (hz / (48_000. / N as f32)).clamp(1., (BINS - 1) as f32);
+    let t = (bin - 1.) / (BINS as f32 - 2.);
+    (1. + t * (4f32.exp() - 1.)).ln() / 4.
+}
+
+fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut View) {
+    let name = p.preset.read().map(|n| n.clone()).unwrap_or_default();
+    let clean = name.trim_end_matches('*').to_string();
+    let dirty = view.loaded.as_ref().is_some_and(|q| differs(q, &presets::capture(p)));
+    let shown = if clean.is_empty() { "(no preset)".to_string() } else if dirty { format!("{clean} *") } else { clean.clone() };
+
+    // ‹ name ›
+    let box_r = at.r(PRESET);
+    ui.painter().rect(box_r, 4, Color32::WHITE, Stroke::new(1.5, INK), StrokeKind::Inside);
+    let prev = ui.interact(Rect::from_min_size(box_r.min, vec2(30., box_r.height())), Id::new("prev"), Sense::click());
+    let next = ui.interact(Rect::from_min_size(box_r.right_top() - vec2(30., 0.), vec2(30., box_r.height())), Id::new("next"), Sense::click());
+    let mid = ui.interact(box_r.shrink2(vec2(30., 0.)), Id::new("preset"), Sense::click());
+    for (r, s) in [(&prev, "‹"), (&next, "›")] {
+        ui.painter().text(r.rect.center(), Align2::CENTER_CENTER, s, FontId::proportional(18.), if r.hovered() { RED } else { INK });
+    }
+    ui.painter().text(box_r.center(), Align2::CENTER_CENTER, &shown, FontId::proportional(14.), if mid.hovered() { RED } else { INK });
+    let names: Vec<String> = FACTORY.iter().map(|q| q.name.to_string()).chain(view.library.entries.iter().map(|e| e.name.clone())).collect();
+    let idx = names.iter().position(|n| *n == clean);
+    let step = |d: isize| (idx.map_or(if d > 0 { -1 } else { 0 }, |i| i as isize) + d).rem_euclid(names.len() as isize) as usize;
+    if prev.clicked() {
+        load(setter, p, view, step(-1));
+    }
+    if next.clicked() {
+        load(setter, p, view, step(1));
+    }
+    if mid.clicked() {
+        view.library.refresh();
+        view.popup = if matches!(view.popup, Popup::Menu) { Popup::None } else { Popup::Menu };
+    }
+    if button(ui, at.r(SAVE), "save", "SAVE").clicked() {
+        view.popup = Popup::Save(if FACTORY.iter().any(|q| q.name == clean) { String::new() } else { clean.clone() });
+    }
+    if button(ui, at.r(RANDOM), "random", "RANDOM").on_hover_text("A new line: random scanner and phone line knobs").clicked() {
+        random(setter, p, view);
+    }
+
+    let ctx = ui.ctx().clone();
+    match &mut view.popup {
+        Popup::None => {}
+        Popup::Menu => {
+            let mut pick = None;
+            let area = Area::new(Id::new("preset_menu")).order(Order::Foreground).fixed_pos(box_r.left_bottom() + vec2(0., 3.)).show(&ctx, |ui| {
+                Frame::NONE.fill(Color32::WHITE).stroke(Stroke::new(1.5, INK)).corner_radius(4).inner_margin(8.).show(ui, |ui| {
+                    ui.set_width(box_r.width() - 16.);
+                    for (i, n) in names.iter().enumerate() {
+                        if i == FACTORY.len() {
+                            ui.separator();
+                            ui.label(RichText::new("YOURS").family(FontFamily::Monospace).size(9.).color(MUTED));
+                        }
+                        let r = ui.add(Label::new(RichText::new(n).size(13.).color(if Some(i) == idx { RED } else { INK })).sense(Sense::click()));
+                        if r.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if r.clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                });
+            });
+            if let Some(i) = pick {
+                load(setter, p, view, i);
+                view.popup = Popup::None;
+            } else if area.response.clicked_elsewhere() && !mid.clicked() {
+                view.popup = Popup::None;
+            }
+        }
+        Popup::Save(text) => {
+            let mut done = None;
+            Area::new(Id::new("preset-save")).order(Order::Foreground).fixed_pos(at.p(600., 54.)).show(&ctx, |ui| {
+                Frame::NONE.fill(Color32::WHITE).stroke(Stroke::new(1.5, INK)).corner_radius(4).inner_margin(10.).show(ui, |ui| {
+                    ui.set_width(256.);
+                    ui.label(RichText::new("Save preset").family(FontFamily::Monospace).size(13.));
+                    let edit = ui.add(TextEdit::singleline(text).hint_text("Name").desired_width(236.));
+                    edit.request_focus();
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            done = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            done = Some(false);
+                        }
+                    });
+                });
+            });
+            if let Some(save) = done {
+                let name = text.trim().to_string();
+                if save && !name.is_empty() {
+                    let q = presets::capture(p);
+                    if let Some(i) = view.library.save(&name, &q) {
+                        let saved = view.library.entries[i].name.clone();
+                        if let Ok(mut n) = p.preset.write() {
+                            *n = saved;
+                        }
+                        view.loaded = Some(q);
+                    }
+                }
+                view.popup = Popup::None;
+            }
+        }
+    }
+}
+
+fn differs(a: &Preset, b: &Preset) -> bool {
+    [
+        (a.dither, b.dither),
+        (a.resolution, b.resolution),
+        (a.noise, b.noise),
+        (a.dropouts, b.dropouts),
+        (a.skew, b.skew),
+        (a.feed, b.feed),
+        (a.mix, b.mix),
+        (a.output_db, b.output_db),
+    ]
+    .iter()
+    .any(|(x, y)| (x - y).abs() > 0.05)
+}
+
+/// Loads entry `i` of the menu (factory first, then the user's).
+fn load(setter: &ParamSetter, p: &FaxParams, view: &mut View, i: usize) {
+    let (name, q) = if i < FACTORY.len() {
+        (FACTORY[i].name.to_string(), FACTORY[i].clone())
+    } else if let Some(e) = view.library.entries.get(i - FACTORY.len()) {
+        (e.name.clone(), e.preset.clone())
+    } else {
+        return;
+    };
+    presets::apply(setter, p, &q);
+    if let Ok(mut n) = p.preset.write() {
+        *n = name;
+    }
+    view.loaded = Some(q);
+}
+
+/// New scanner and phone line knobs; Mix and Output stay.
+fn random(setter: &ParamSetter, p: &FaxParams, view: &mut View) {
+    let r = &mut view.rng;
+    let mut sometimes = |max: f32, chance: f32| if r.uniform() < chance { r.uniform() * max } else { 0. };
+    let q = Preset {
+        name: "",
+        dither: 0.,
+        resolution: 0.,
+        noise: sometimes(70., 0.8),
+        dropouts: sometimes(60., 0.4),
+        skew: sometimes(90., 0.4),
+        feed: sometimes(70., 0.35),
+        mix: p.mix.value(),
+        output_db: nih_plug::util::gain_to_db(p.output.value()),
+    };
+    let q = Preset { dither: 100. * view.rng.uniform(), resolution: 15. + 85. * view.rng.uniform(), ..q };
+    presets::apply(setter, p, &q);
+    if let Ok(mut n) = p.preset.write() {
+        *n = "Random".into();
+    }
+    view.loaded = Some(q);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn knob(ui: &mut Ui, setter: &ParamSetter, p: &FloatParam, center: Pos2, label: &str, value: &str, color: Color32, hint: &str) {
+    let rect = Rect::from_center_size(center + vec2(0., 14.), vec2(100., 112.));
+    let response = ui.interact(rect, Id::new(("knob", label)), Sense::click_and_drag());
+    let drag_id = response.id.with("drag");
+    if response.drag_started() {
+        setter.begin_set_parameter(p);
+        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(center);
+        ui.data_mut(|d| d.insert_temp(drag_id, (p.unmodulated_normalized_value(), origin)));
+    }
+    if response.dragged() || response.drag_stopped() {
+        let sensitivity = if ui.input(|i| i.modifiers.shift) { 0.0008 } else { 0.005 };
+        if let (Some((v, prev)), Some(pos)) = (ui.data(|d| d.get_temp::<(f32, Pos2)>(drag_id)), response.interact_pointer_pos()) {
+            let d = pos - prev;
+            let v = (v + (d.x - d.y) * sensitivity).clamp(0., 1.);
+            setter.set_parameter_normalized(p, v);
+            ui.data_mut(|data| data.insert_temp(drag_id, (v, pos)));
+        }
+    }
+    if response.drag_stopped() {
+        setter.end_set_parameter(p);
+        ui.data_mut(|d| d.remove::<(f32, Pos2)>(drag_id));
+    }
+    if response.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll != 0. {
+            let s = if ui.input(|i| i.modifiers.shift) { 0.0001 } else { 0.001 };
+            setter.begin_set_parameter(p);
+            setter.set_parameter_normalized(p, (p.unmodulated_normalized_value() + scroll * s).clamp(0., 1.));
+            setter.end_set_parameter(p);
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    if response.double_clicked() {
+        setter.begin_set_parameter(p);
+        setter.set_parameter(p, p.default_plain_value());
+        setter.end_set_parameter(p);
+    }
+    let v = p.unmodulated_normalized_value();
+    let start = std::f32::consts::PI * 0.75;
+    let sweep = std::f32::consts::PI * 1.5;
+    let r = 26.;
+    let painter = ui.painter();
+    for i in 0..=24 {
+        let a = start + sweep * i as f32 / 24.;
+        painter.circle_filled(center + vec2(a.cos(), a.sin()) * (r + 6.), 0.9, INK);
+    }
+    let arc: Vec<Pos2> = (0..=40).map(|i| start + sweep * v.max(0.001) * i as f32 / 40.).map(|a| center + vec2(a.cos(), a.sin()) * (r + 3.)).collect();
+    painter.add(Shape::line(arc.clone(), Stroke::new(5., INK)));
+    painter.add(Shape::line(arc, Stroke::new(3., color)));
+    painter.circle(center, r - 2., Color32::WHITE, Stroke::new(1.5, INK));
+    let a = start + sweep * v;
+    painter.line_segment([center + vec2(a.cos(), a.sin()) * 8., center + vec2(a.cos(), a.sin()) * (r - 6.)], Stroke::new(2.5, INK));
+    let active = response.dragged() || response.hovered();
+    mono(ui, center + vec2(0., r + 16.), Align2::CENTER_CENTER, label, 9.5, INK);
+    mono(ui, center + vec2(0., r + 30.), Align2::CENTER_CENTER, value, 9.5, if active { RED } else { MUTED });
+    response.on_hover_text(hint);
+}
+
+pub fn zoom_for(window_width: u32) -> f32 {
+    (window_width as f32).clamp(MIN_WIDTH, MAX_WIDTH) / WIDTH
+}
+pub fn window_size_for(width: f32) -> (u32, u32) {
+    let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+    (width.round() as u32, (width * HEIGHT / WIDTH).round() as u32)
+}
+
+/// A grip in the bottom-right corner. Dragging shows the new size; letting go asks the host.
+fn resize_corner(ctx: &Context, state: &EguiState) {
+    let size = 18.;
+    let screen = ctx.screen_rect();
+    let corner = Rect::from_min_size(screen.max - vec2(size, size), vec2(size, size));
+    let zoom = ctx.pixels_per_point() / ctx.native_pixels_per_point().unwrap_or(1.);
+    Area::new(Id::new("resize_corner")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        let response = ui.interact(corner, Id::new("resize_grip"), Sense::drag());
+        let grab = Id::new("resize_grab");
+        let mut wanted = None;
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let pixels = pointer.x * zoom;
+            if response.drag_started() {
+                let offset = state.size().0 as f32 - pixels;
+                ctx.data_mut(|d| d.insert_temp(grab, offset));
+            }
+            let offset = ctx.data(|d| d.get_temp::<f32>(grab)).unwrap_or_default();
+            wanted = Some(window_size_for(pixels + offset));
+        }
+        let painter = ui.painter();
+        if let Some((w, h)) = wanted.filter(|_| response.dragged()) {
+            let outline = Rect::from_min_size(screen.min, vec2(w as f32, h as f32) / zoom);
+            painter.rect_stroke(outline.shrink(1.), 4, Stroke::new(1.5, RED), StrokeKind::Inside);
+            let label = format!("{w} × {h}  ·  {:.0}%", zoom_for(w) * 100.);
+            let at = outline.max.min(screen.max) - vec2(28., 28.);
+            let text = painter.layout_no_wrap(label, FontId::monospace(12.), INK);
+            let back = Rect::from_min_size(at - text.size(), text.size()).expand(6.);
+            painter.rect_filled(back, 4, Color32::WHITE);
+            painter.rect_stroke(back, 4, Stroke::new(1., RED), StrokeKind::Inside);
+            painter.galley(back.min + vec2(6., 6.), text, INK);
+        }
+        if response.drag_stopped() {
+            if let Some(wanted) = wanted.filter(|&w| w != state.size()) {
+                state.set_requested_size(wanted);
+            }
+        }
+        if response.hovered() || response.dragged() {
+            ctx.set_cursor_icon(CursorIcon::ResizeNwSe);
+        }
+        let color = if response.hovered() || response.dragged() { INK } else { MUTED };
+        for i in 1..=3 {
+            let d = i as f32 * 4.;
+            painter.line_segment([corner.max - vec2(d + 3., 3.), corner.max - vec2(3., d + 3.)], Stroke::new(1.2, color));
+        }
+    });
+}

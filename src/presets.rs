@@ -1,0 +1,243 @@
+//! Presets (fax#6). Factory ones are built in; Save writes the user's own as small JSON
+//! files (same scheme as FERRO).
+
+use crate::FaxParams;
+use nih_plug::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    #[serde(skip)]
+    pub name: &'static str,
+    /// Percent, as the knobs show them.
+    pub dither: f32,
+    pub resolution: f32,
+    pub noise: f32,
+    pub dropouts: f32,
+    pub skew: f32,
+    pub feed: f32,
+    pub mix: f32,
+    pub output_db: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn q(name: &'static str, dither: f32, resolution: f32, noise: f32, dropouts: f32, skew: f32, feed: f32, output_db: f32) -> Preset {
+    Preset { name, dither, resolution, noise, dropouts, skew, feed, mix: 100., output_db }
+}
+
+pub const FACTORY: &[Preset] = &[
+    q("Office", 70., 100., 8., 0., 0., 0., 0.),
+    q("Fine mode", 100., 100., 0., 0., 0., 0., 0.),
+    q("Hard copy", 0., 100., 0., 0., 0., 0., 0.),
+    q("Thermal grain", 100., 72., 15., 0., 0., 0., 0.),
+    q("Standard mode", 85., 48., 5., 0., 0., 0., 0.),
+    q("Twelve dots", 90., 0., 4., 0., 0., 0., 0.),
+    q("Long distance", 75., 82., 45., 12., 0., 0., 0.),
+    q("Storm on the line", 70., 75., 85., 45., 12., 20., 0.),
+    q("Slanted page", 70., 90., 10., 0., 55., 0., 0.),
+    q("Barber pole", 60., 85., 0., 0., 100., 0., 0.),
+    q("Paper jam", 70., 85., 10., 15., 0., 85., 0.),
+    q("Lost sync", 70., 80., 30., 80., 60., 10., 0.),
+    q("Faded roll", 35., 60., 20., 5., 0., 0., 0.),
+];
+
+/// What the knobs say now, as a preset.
+pub fn capture(p: &FaxParams) -> Preset {
+    Preset {
+        name: "",
+        dither: p.dither.value(),
+        resolution: p.resolution.value(),
+        noise: p.noise.value(),
+        dropouts: p.dropouts.value(),
+        skew: p.skew.value(),
+        feed: p.feed.value(),
+        mix: p.mix.value(),
+        output_db: util::gain_to_db(p.output.value()),
+    }
+}
+
+/// Sets every knob to the preset's (through the host, so it can be undone).
+pub fn apply(setter: &ParamSetter, p: &FaxParams, q: &Preset) {
+    let set = |param: &FloatParam, v: f32| {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, v);
+        setter.end_set_parameter(param);
+    };
+    set(&p.dither, q.dither);
+    set(&p.resolution, q.resolution);
+    set(&p.noise, q.noise);
+    set(&p.dropouts, q.dropouts);
+    set(&p.skew, q.skew);
+    set(&p.feed, q.feed);
+    set(&p.mix, q.mix);
+    set(&p.output, util::db_to_gain(q.output_db));
+}
+
+const EXTENSION: &str = "faxpreset";
+const MAX_FILE: u64 = 64 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    format: String,
+    version: u32,
+    name: String,
+    #[serde(flatten)]
+    preset: Preset,
+}
+
+pub fn to_json(name: &str, p: &Preset) -> String {
+    serde_json::to_string_pretty(&File { format: "fax-preset".into(), version: 1, name: name.into(), preset: p.clone() }).unwrap_or_default()
+}
+
+pub fn from_json(text: &str) -> Option<(String, Preset)> {
+    let f: File = serde_json::from_str(text).ok()?;
+    let p = f.preset;
+    let ok = f.format == "fax-preset" && [p.dither, p.resolution, p.noise, p.dropouts, p.skew, p.feed, p.mix, p.output_db].iter().all(|v| v.is_finite());
+    ok.then_some((f.name, p))
+}
+
+pub struct Entry {
+    pub name: String,
+    pub path: PathBuf,
+    pub preset: Preset,
+}
+
+/// `~/Library/Audio/Presets/SpaceKidLabs/FAX` on macOS,
+/// `%APPDATA%\Audio\Presets\SpaceKidLabs\FAX` on Windows,
+/// `~/.local/share/SpaceKidLabs/FAX/Presets` elsewhere.
+fn user_folder() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Audio/Presets/SpaceKidLabs/FAX"))
+    } else if cfg!(target_os = "windows") {
+        var("APPDATA")
+            .or_else(|| var("USERPROFILE").map(|u| u.join("AppData").join("Roaming")))
+            .map(|a| a.join("Audio").join("Presets").join("SpaceKidLabs").join("FAX"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("SpaceKidLabs/FAX/Presets"))
+    }
+}
+
+/// The user's own presets.
+pub struct Library {
+    dir: Option<PathBuf>,
+    pub entries: Vec<Entry>,
+}
+
+impl Library {
+    pub fn user() -> Self {
+        Self::at_dir(user_folder())
+    }
+
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self::at_dir(Some(dir.into()))
+    }
+
+    fn at_dir(dir: Option<PathBuf>) -> Self {
+        let mut l = Self { dir, entries: Vec::new() };
+        l.refresh();
+        l
+    }
+
+    pub fn refresh(&mut self) {
+        self.entries.clear();
+        let Some(files) = self.dir.as_ref().and_then(|d| fs::read_dir(d).ok()) else {
+            return;
+        };
+        for path in files.flatten().map(|f| f.path()) {
+            let ok = path.extension().is_some_and(|e| e == EXTENSION) && fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
+            if let Some((name, preset)) = ok.then(|| fs::read_to_string(&path).ok().and_then(|t| from_json(&t))).flatten() {
+                self.entries.push(Entry { name, path, preset });
+            }
+        }
+        self.entries.sort_by_key(|e| e.name.to_lowercase());
+    }
+
+    /// Saves (replacing one of the same name); returns its index.
+    pub fn save(&mut self, name: &str, p: &Preset) -> Option<usize> {
+        let name: String = name.trim().trim_end_matches('*').trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if name.is_empty() {
+            return None;
+        }
+        let file: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+        let dir = self.dir.clone()?;
+        fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("{}.{EXTENSION}", file.trim()));
+        fs::write(&path, to_json(&name, p)).ok()?;
+        self.refresh();
+        self.entries.iter().position(|e| e.path == path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Controls, Engine};
+    use crate::fax::{Rng, Settings};
+
+    /// A preset's sound on a noisy chord: a few numbers that describe it.
+    fn sound(p: &Preset) -> Vec<f32> {
+        let mut e = Engine::new(48_000.);
+        let c = Controls {
+            fax: Settings {
+                dither: p.dither / 100.,
+                resolution: p.resolution / 100.,
+                noise: p.noise / 100.,
+                dropouts: p.dropouts / 100.,
+                skew: p.skew / 100.,
+                feed: p.feed / 100.,
+            },
+            mix: p.mix / 100.,
+            output: util::db_to_gain(p.output_db),
+        };
+        let mut r = Rng::new(9);
+        let mut out = Vec::new();
+        for t in 0..48_000 {
+            let tt = t as f32 / 48_000.;
+            let x = [220., 330., 440.].iter().map(|f| (std::f32::consts::TAU * f * tt).sin()).sum::<f32>() * 0.15 + (r.uniform() - 0.5) * 0.05;
+            let y = e.process([x, x], 2, &c)[0];
+            assert!(y.is_finite());
+            if t > 12_000 && t % 64 == 0 {
+                out.push(y);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn factory_presets_all_sound_and_differ() {
+        let sounds: Vec<Vec<f32>> = FACTORY.iter().map(sound).collect();
+        for (i, a) in sounds.iter().enumerate() {
+            let rms = (a.iter().map(|v| v * v).sum::<f32>() / a.len() as f32).sqrt();
+            assert!(rms > 0.01, "{} is silent ({rms})", FACTORY[i].name);
+            for (j, b) in sounds.iter().enumerate().skip(i + 1) {
+                let diff: f32 = a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum();
+                assert!(diff > 1., "{} and {} sound the same", FACTORY[i].name, FACTORY[j].name);
+            }
+        }
+        let mut names: Vec<_> = FACTORY.iter().map(|q| q.name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), FACTORY.len());
+    }
+
+    #[test]
+    fn a_preset_survives_json_and_saving() {
+        let dir = std::env::temp_dir().join(format!("fax-presets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut lib = Library::at(&dir);
+        let p = Preset { name: "", ..FACTORY[7].clone() };
+        let i = lib.save("My line*", &p).unwrap();
+        assert_eq!(lib.entries[i].name, "My line");
+        assert_eq!(lib.entries[i].preset, p);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn junk_files_are_ignored() {
+        assert!(from_json("{}").is_none());
+        assert!(from_json(r#"{"format":"ferro-preset","version":1,"name":"x"}"#).is_none());
+    }
+}
