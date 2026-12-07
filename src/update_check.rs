@@ -97,7 +97,10 @@ impl UpdateCheck {
                             );
                             let get = ui.add(
                                 egui::Button::new(
-                                    RichText::new("Get the update").color(style.fill).size(14.).strong(),
+                                    RichText::new("Get the update")
+                                        .color(style.fill)
+                                        .size(14.)
+                                        .strong(),
                                 )
                                 .fill(style.accent)
                                 .corner_radius(CornerRadius::same(4)),
@@ -106,9 +109,14 @@ impl UpdateCheck {
                                 open_url(&found.url);
                             }
                             let quiet = |text: &str| {
-                                egui::Button::new(RichText::new(text).color(style.ink).size(13.)).frame(false)
+                                egui::Button::new(RichText::new(text).color(style.ink).size(13.))
+                                    .frame(false)
                             };
-                            if ui.add(quiet("Not now")).on_hover_text("Hide until the next version").clicked() {
+                            if ui
+                                .add(quiet("Not now"))
+                                .on_hover_text("Hide until the next version")
+                                .clicked()
+                            {
                                 self.hidden = true;
                                 self.save(|s| s.skipped = Some(found.latest.clone()));
                             }
@@ -126,7 +134,12 @@ impl UpdateCheck {
     }
 
     fn start(&self, ctx: Context) {
-        let (slug, current, found, file) = (self.slug, self.current, self.found.clone(), settings_file(self.name));
+        let (slug, current, found, file) = (
+            self.slug,
+            self.current,
+            self.found.clone(),
+            settings_file(self.name),
+        );
         if std::env::var_os("SPACEKIDLABS_UPDATE_OFF").is_some() {
             return;
         }
@@ -139,7 +152,9 @@ impl UpdateCheck {
                 if s.off && !testing {
                     return;
                 }
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
                 if testing || now.saturating_sub(s.last_check) >= DAY || s.latest.is_none() {
                     if let Some((latest, url)) = fetch(slug) {
                         s.latest = Some(latest);
@@ -148,7 +163,9 @@ impl UpdateCheck {
                         s.save(file.as_ref());
                     }
                 }
-                let (Some(latest), Some(url)) = (s.latest, s.url) else { return };
+                let (Some(latest), Some(url)) = (s.latest, s.url) else {
+                    return;
+                };
                 let skipped = !testing && s.skipped.as_deref() == Some(latest.as_str());
                 if is_newer(&latest, current) && !skipped {
                     if let Ok(mut f) = found.lock() {
@@ -177,7 +194,10 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     };
     let (a, b) = (parts(latest), parts(current));
     for i in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        let (x, y) = (
+            a.get(i).copied().unwrap_or(0),
+            b.get(i).copied().unwrap_or(0),
+        );
         if x != y {
             return x > y;
         }
@@ -234,7 +254,8 @@ fn settings_file(name: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    let base =
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
