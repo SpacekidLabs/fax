@@ -6,12 +6,12 @@
 The same library carries the AUv2 entry point (clap-wrapper, see src/lib.rs). Does not install.
 Signed ad hoc, like the VST3 and CLAP.
 """
-import pathlib, plistlib, re, shutil, subprocess
+import pathlib, plistlib, re, shutil, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 version = re.search(r'^version = "(.*)"', (root / 'Cargo.toml').read_text(), re.M).group(1)
-lib = root / 'target' / 'release' / 'libfax.dylib'
-out = root / 'target' / 'bundled' / 'FAX.component'
+lib = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'target' / 'release' / 'libfax.dylib'
+out = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else root / 'target' / 'bundled' / 'FAX.component'
 
 shutil.rmtree(out, ignore_errors=True)
 (out / 'Contents' / 'MacOS').mkdir(parents=True)
