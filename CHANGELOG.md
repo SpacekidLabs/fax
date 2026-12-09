@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-09)
 
 The first public release of FAX. It sends your sound down a phone line as a fax and plays back what prints. You only hear what came back, never the screech.
 
