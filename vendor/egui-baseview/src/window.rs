@@ -92,6 +92,8 @@ where
     /// The pointer in window coordinates and the zoom it was last converted with (zoom patch).
     pointer_pos_in_window: Option<egui::Pos2>,
     pointer_zoom: f32,
+    /// A press sent for a click Live kept for itself (macOS patch); released once the button is up.
+    first_click_down: bool,
     current_cursor_icon: baseview::MouseCursor,
 
     renderer: Renderer,
@@ -199,6 +201,7 @@ where
             pointer_pos_in_points: None,
             pointer_pos_in_window: None,
             pointer_zoom: 1.0,
+            first_click_down: false,
             current_cursor_icon: baseview::MouseCursor::Default,
 
             renderer,
@@ -308,6 +311,33 @@ where
         };
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
+        #[cfg(target_os = "macos")]
+        if self.first_click_down {
+            // Live keeps the drag of the click it kept: follow the pointer here instead.
+            if let Some((x, y)) = crate::macos_first_click::pointer_in_view(window) {
+                let zoom = self.egui_ctx.zoom_factor();
+                let in_window = pos2(x as f32, y as f32);
+                let pos = pos2(in_window.x / zoom, in_window.y / zoom);
+                if self.pointer_pos_in_points != Some(pos) {
+                    self.pointer_pos_in_window = Some(in_window);
+                    self.pointer_zoom = zoom;
+                    self.pointer_pos_in_points = Some(pos);
+                    self.egui_input.events.push(egui::Event::PointerMoved(pos));
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.first_click_down && !crate::macos_first_click::left_down() {
+            self.first_click_down = false;
+            if let Some(pos) = self.pointer_pos_in_points {
+                self.egui_input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: self.egui_input.modifiers,
+                });
+            }
+        }
         // egui's zoom factor (GENDY patch): this pass is laid out and drawn at this zoom.
         let zoom = self.egui_ctx.zoom_factor();
         // When the zoom changed since the pointer last moved, egui's pointer position is in
@@ -435,7 +465,8 @@ where
         }
     }
 
-    fn on_event(&mut self, _window: &mut Window, event: Event) -> EventStatus {
+    fn on_event(&mut self, window: &mut Window, event: Event) -> EventStatus {
+        let _ = &window;
         match &event {
             baseview::Event::Mouse(event) => match event {
                 baseview::MouseEvent::CursorMoved {
@@ -454,6 +485,8 @@ where
                 }
                 baseview::MouseEvent::ButtonPressed { button, modifiers } => {
                     self.update_modifiers(modifiers);
+                    // A real press: the patched first click (if any) is over.
+                    self.first_click_down = false;
 
                     if let Some(pos) = self.pointer_pos_in_points {
                         if let Some(button) = crate::translate::translate_mouse_button(*button) {
@@ -665,6 +698,18 @@ where
                     self.egui_input
                         .events
                         .push(egui::Event::WindowFocused(true));
+                    #[cfg(target_os = "macos")]
+                    if !self.first_click_down && crate::macos_first_click::focused_by_click(window) {
+                        if let Some(pos) = self.pointer_pos_in_points {
+                            self.first_click_down = true;
+                            self.egui_input.events.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: self.egui_input.modifiers,
+                            });
+                        }
+                    }
                     self.egui_input
                         .viewports
                         .get_mut(&self.viewport_id)
