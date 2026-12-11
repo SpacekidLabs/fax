@@ -62,7 +62,7 @@ struct View {
     /// The preset as loaded, to tell when a knob has moved since.
     loaded: Option<Preset>,
     rng: crate::fax::Rng,
-    /// Where the tagline ends: the preset box starts after it.
+    /// Where the version ends: the preset box starts after it.
     tag_right: f32,
     #[cfg(feature = "demo")]
     demo_applied: bool,
@@ -274,24 +274,16 @@ fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view:
         [at.p(rule, cy - 13.), at.p(rule, cy + 13.)],
         Stroke::new(1., INK.gamma_multiply(0.45)),
     );
-    let tag_x = spacekidlabs(ui, at.p(rule + 11., cy), 0.38, ORANGE, INK) - at.0.x + 16.;
-    let tag = mono(
+    let ver_x = spacekidlabs(ui, at.p(rule + 11., cy), 0.38, ORANGE, INK) - at.0.x + 16.;
+    let ver = mono(
         ui,
-        at.p(tag_x, 27.),
-        Align2::LEFT_CENTER,
-        "SOUND → PICTURE → PHONE LINE → PAPER → SOUND",
-        8.5,
-        MUTED,
-    );
-    mono(
-        ui,
-        at.p(tag_x, 41.),
+        at.p(ver_x, cy),
         Align2::LEFT_CENTER,
         &format!("V{}", env!("CARGO_PKG_VERSION")),
         8.5,
         MUTED,
     );
-    view.tag_right = tag.max.x - at.0.x;
+    view.tag_right = ver.max.x - at.0.x;
 
     header(ui, &at, setter, p, view);
 
@@ -530,7 +522,7 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
     };
 
     // ‹ name ›
-    // The preset box starts after the tagline and keeps its right end.
+    // The preset box starts after the version (or at 420) and keeps its right end.
     let start = PRESET[0].max(view.tag_right + 14.);
     let box_r = at.r([start, PRESET[1], PRESET[0] + PRESET[2] - start, PRESET[3]]);
     ui.painter().rect(

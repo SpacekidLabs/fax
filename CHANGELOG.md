@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The SpaceKidLabs logo in the header, after FAX with a thin line between: orange mark and LABS. The line under the tagline now shows only the version. The preset box starts after the tagline.
+- The SpaceKidLabs logo in the header, after FAX with a thin line between: orange mark and LABS. The SOUND → PICTURE → PHONE LINE → PAPER → SOUND line is gone; only the version stays, after the logo.
 
 ## 0.1.0 (2026-12-09)
 
