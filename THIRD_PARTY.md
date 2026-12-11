@@ -4,6 +4,7 @@
 |---|---|---|
 | Space Grotesk 700 (latin subset), by Florian Karsten | `assets/fonts/space-grotesk-latin-700-normal.ttf`, built into the editor | SIL Open Font License 1.1 |
 | JetBrains Mono 500 (latin subset), by JetBrains | `assets/fonts/jetbrains-mono-latin-500-normal.ttf`, built into the editor | SIL Open Font License 1.1 |
+| Space Mono 400 (latin subset), by Colophon Foundry | `assets/fonts/space-mono-latin-400-normal.ttf`, built into the editor for the SpaceKidLabs logo | SIL Open Font License 1.1 |
 | nih-plug, nih_plug_egui | Cargo dependency; patched copy in `vendor/nih_plug_egui` | ISC |
 | egui-baseview | patched copy in `vendor/egui-baseview` | MIT |
 | realfft, rustfft | Cargo dependency | MIT or Apache-2.0 |

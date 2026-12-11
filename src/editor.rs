@@ -28,6 +28,8 @@ const BLUE: Color32 = Color32::from_rgb(125, 215, 247);
 const CORAL: Color32 = Color32::from_rgb(255, 165, 132);
 const MINT: Color32 = Color32::from_rgb(166, 244, 183);
 const RED: Color32 = Color32::from_rgb(214, 84, 60);
+/// The SpaceKidLabs logo's orange.
+const ORANGE: Color32 = Color32::from_rgb(255, 170, 0);
 // Thermal paper and its ink.
 const PAPER: Color32 = Color32::from_rgb(246, 245, 240);
 const THERMAL: Color32 = Color32::from_rgb(38, 42, 56);
@@ -60,6 +62,8 @@ struct View {
     /// The preset as loaded, to tell when a knob has moved since.
     loaded: Option<Preset>,
     rng: crate::fax::Rng,
+    /// Where the tagline ends: the preset box starts after it.
+    tag_right: f32,
     #[cfg(feature = "demo")]
     demo_applied: bool,
 }
@@ -78,6 +82,7 @@ pub fn create(p: Arc<FaxParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>>
         popup: Popup::None,
         loaded: None,
         rng: crate::fax::Rng::new(seed),
+        tag_right: 0.,
         #[cfg(feature = "demo")]
         demo_applied: false,
     };
@@ -168,6 +173,14 @@ fn style(ctx: &Context) {
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, "jbmono".into());
+    // Space Mono, only for the SpaceKidLabs logo.
+    fonts.font_data.insert(
+        "mono".into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/space-mono-latin-400-normal.ttf"
+        ))),
+    );
+    fonts.families.insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     style.visuals = Visuals::light();
@@ -247,17 +260,24 @@ fn button(ui: &Ui, rect: Rect, id: &str, label: &str) -> Response {
 fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view: &mut View) {
     let at = At(ui.max_rect().min.to_vec2());
 
-    // ---- title
-    ui.painter().text(
-        at.p(30., 33.),
+    // ---- title, a hairline, the SpaceKidLabs logo (orange mark and LABS, logo round pick B)
+    let cy = 33.;
+    let fax = ui.painter().text(
+        at.p(30., cy),
         Align2::LEFT_CENTER,
         "FAX",
         FontId::proportional(30.),
         INK,
     );
-    mono(
+    let rule = fax.max.x - at.0.x + 12.;
+    ui.painter().line_segment(
+        [at.p(rule, cy - 13.), at.p(rule, cy + 13.)],
+        Stroke::new(1., INK.gamma_multiply(0.45)),
+    );
+    let tag_x = spacekidlabs(ui, at.p(rule + 11., cy), 0.38, ORANGE, INK) - at.0.x + 16.;
+    let tag = mono(
         ui,
-        at.p(102., 27.),
+        at.p(tag_x, 27.),
         Align2::LEFT_CENTER,
         "SOUND → PICTURE → PHONE LINE → PAPER → SOUND",
         8.5,
@@ -265,12 +285,13 @@ fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view:
     );
     mono(
         ui,
-        at.p(102., 41.),
+        at.p(tag_x, 41.),
         Align2::LEFT_CENTER,
-        &format!("SPACEKIDLABS · V{}", env!("CARGO_PKG_VERSION")),
+        &format!("V{}", env!("CARGO_PKG_VERSION")),
         8.5,
         MUTED,
     );
+    view.tag_right = tag.max.x - at.0.x;
 
     header(ui, &at, setter, p, view);
 
@@ -509,7 +530,9 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
     };
 
     // ‹ name ›
-    let box_r = at.r(PRESET);
+    // The preset box starts after the tagline and keeps its right end.
+    let start = PRESET[0].max(view.tag_right + 14.);
+    let box_r = at.r([start, PRESET[1], PRESET[0] + PRESET[2] - start, PRESET[3]]);
     ui.painter().rect(
         box_r,
         4,
@@ -936,4 +959,36 @@ fn resize_corner(ctx: &Context, state: &EguiState) {
                 );
             }
         });
+}
+
+/// The SpaceKidLabs logo as in brand/logo.svg (as in ALIAS): the 3:2 Lissajous mark,
+/// SPACEKID over a spaced-out LABS in Space Mono. `at` is the mark's left edge at its centre
+/// height; logo units (mark 48 high) times `s`. The mark and LABS in `accent`, SPACEKID in
+/// `ink`. Returns its right edge.
+fn spacekidlabs(ui: &Ui, at: Pos2, s: f32, accent: Color32, ink: Color32) -> f32 {
+    let p = |x: f32, y: f32| pos2(at.x + (x - 16.) * s, at.y + (y - 40.) * s);
+    let mark: Vec<Pos2> = (0..=240)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / 240.;
+            p(40. + 24. * (3. * t).cos(), 40. + 24. * (2. * t).sin())
+        })
+        .collect();
+    ui.painter().add(Shape::line(mark, Stroke::new(1.25, accent)));
+    let mut right = at.x;
+    // (text, size, pitch per letter, baseline, colour), in logo units; Space Mono's advance is 0.612 em.
+    for (word, size, track, base, colour) in [("SPACEKID", 32., 0.1, 41.92, ink), ("LABS", 16., 1.15, 61.12, accent)] {
+        let pitch = size * (0.612 + track);
+        for (i, c) in word.chars().enumerate() {
+            let g = ui.painter().layout_no_wrap(
+                c.to_string(),
+                FontId::new(size * s, FontFamily::Name("mono".into())),
+                colour,
+            );
+            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0., |gl| gl.pos.y);
+            let pos = p(91.2 + pitch * i as f32, base) - vec2(0., baseline);
+            right = right.max(pos.x + g.size().x);
+            ui.painter().galley(pos, g, colour);
+        }
+    }
+    right
 }
