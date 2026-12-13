@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 (2026-12-13)
+
+Buttons work in Cubase (macOS).
+
+- Every button, switch and preset works in Cubase. Cubase didn't pass on a change that started and ended in the same instant, so buttons and presets did nothing there. Now every change stays open a moment, like a short knob turn.
+- Cubase also kept the mouse release from the plugin, and buttons act on release. The plugin now notices the button is up and finishes the click itself.
+- The first click after working in Live reaches the plugin, and counts once.
+- *Output* at the very bottom (-24 dB) is silence.
+- The installer removes older copies from your own Plug-Ins folder (~/Library/Audio/Plug-Ins), so your DAW can only load the new one.
+
 ## 0.1.0 (2026-12-09)
 
 The first public release of FAX. It sends your sound down a phone line as a fax and plays back what prints. You only hear what came back, never the screech.

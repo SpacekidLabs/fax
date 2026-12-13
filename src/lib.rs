@@ -91,7 +91,13 @@ impl Default for FaxParams {
             )
             .with_smoother(SmoothingStyle::Logarithmic(20.))
             .with_unit(" dB")
-            .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
+            .with_value_to_string(Arc::new(|g| {
+                if g <= util::db_to_gain(-24.) * 1.006 {
+                    "-inf".into()
+                } else {
+                    format!("{:.1}", util::gain_to_db(g))
+                }
+            }))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
             preset: Arc::new(RwLock::new("Office".into())),
             editor_state: EguiState::from_size(editor::WIDTH as u32, editor::HEIGHT as u32),
@@ -269,7 +275,11 @@ impl Plugin for Fax {
                     feed: p.feed.smoothed.next() / 100.,
                 },
                 mix: p.mix.smoothed.next() / 100.,
-                output: p.output.smoothed.next(),
+                // The bottom of the Output knob (-24 dB) is silence.
+                output: match p.output.smoothed.next() {
+                    g if g <= util::db_to_gain(-24.) * 1.006 => 0.,
+                    g => g,
+                },
             };
             let mut x = [0f32; 2];
             for (i, s) in frame.iter_mut().enumerate().take(2) {
