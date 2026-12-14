@@ -1,8 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-14)
 
-- The SpaceKidLabs logo in the header, after FAX with a thin line between: orange mark and LABS. The SOUND → PICTURE → PHONE LINE → PAPER → SOUND line is gone; only the version stays, after the logo.
+A new look.
+
+- The preset name sits in the middle of the top bar, with where you are in the list above it (FACTORY · 3 / 14).
+- FAX | PHONE moved up into the top bar, next to the preset.
+- Save and Random are now a floppy and a die.
+- The knobs show their value with their dots: the dots up to the value light up in the section colour.
+- The SpaceKidLabs logo after FAX.
+- The macOS installer is signed and notarized by Apple, so macOS opens it without a warning.
+
+## 0.1.1 (2026-12-13)
+
+Buttons work in Cubase (macOS).
+
+- Every button, switch and preset works in Cubase. Cubase didn't pass on a change that started and ended in the same instant, so buttons and presets did nothing there. Now every change stays open a moment, like a short knob turn.
+- Cubase also kept the mouse release from the plugin, and buttons act on release. The plugin now notices the button is up and finishes the click itself.
+- The first click after working in Live reaches the plugin, and counts once.
+- *Output* at the very bottom (-24 dB) is silence.
+- The installer removes older copies from your own Plug-Ins folder (~/Library/Audio/Plug-Ins), so your DAW can only load the new one.
 
 ## 0.1.0 (2026-12-09)
 
