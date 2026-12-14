@@ -34,9 +34,11 @@ const PAPER: Color32 = Color32::from_rgb(246, 245, 240);
 const THERMAL: Color32 = Color32::from_rgb(38, 42, 56);
 
 // ---------------------------------------------------------------- layout
-const PRESET: [f32; 4] = [420., 18., 300., 30.];
-const SAVE: [f32; 4] = [728., 18., 64., 30.];
-const RANDOM: [f32; 4] = [800., 18., 80., 30.];
+/// Top bar: the preset slip centred on the window, FAX | PHONE beside it, Save and Random apart.
+const PRESET: [f32; 4] = [300., 13., 300., 44.];
+const LINE_SW: [f32; 4] = [628., 21., 144., 28.];
+const SAVE: [f32; 4] = [796., 17., 38., 36.];
+const RANDOM: [f32; 4] = [842., 17., 38., 36.];
 const STRIPS: [[f32; 4]; 2] = [[36., 80., 400., 296.], [464., 80., 400., 296.]];
 /// Paper lines shown (each 2 pt tall would be 148; 1.5 pt → about a second of sound).
 const SHOWN: usize = 196;
@@ -61,8 +63,6 @@ struct View {
     /// The preset as loaded, to tell when a knob has moved since.
     loaded: Option<Preset>,
     rng: crate::fax::Rng,
-    /// Where the logo ends: the preset box starts after it.
-    tag_right: f32,
     #[cfg(feature = "demo")]
     demo_applied: bool,
 }
@@ -81,7 +81,6 @@ pub fn create(p: Arc<FaxParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>>
         popup: Popup::None,
         loaded: None,
         rng: crate::fax::Rng::new(seed),
-        tag_right: 0.,
         #[cfg(feature = "demo")]
         demo_applied: false,
     };
@@ -179,7 +178,9 @@ fn style(ctx: &Context) {
             "../assets/fonts/space-mono-latin-400-normal.ttf"
         ))),
     );
-    fonts.families.insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
+    fonts
+        .families
+        .insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     style.visuals = Visuals::light();
@@ -238,7 +239,8 @@ fn mono(ui: &Ui, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) -
         .text(pos, align, s, FontId::monospace(size), color)
 }
 
-fn button(ui: &Ui, rect: Rect, id: &str, label: &str) -> Response {
+/// A square icon button: white with an ink edge, Panel on hover, Blue while held.
+fn icon_button(ui: &Ui, rect: Rect, id: &str, draw: fn(&Ui, Pos2, f32, Color32)) -> Response {
     let r = ui.interact(rect, Id::new(id), Sense::click());
     let fill = if r.is_pointer_button_down_on() {
         BLUE
@@ -249,11 +251,54 @@ fn button(ui: &Ui, rect: Rect, id: &str, label: &str) -> Response {
     };
     ui.painter()
         .rect(rect, 4, fill, Stroke::new(1.5, INK), StrokeKind::Inside);
-    mono(ui, rect.center(), Align2::CENTER_CENTER, label, 11., INK);
+    draw(ui, rect.center(), 17., INK);
     if r.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     r
+}
+
+/// A floppy disk: Save.
+fn floppy_icon(ui: &Ui, c: Pos2, size: f32, col: Color32) {
+    let h = size / 2.;
+    let pt = |x: f32, y: f32| c + vec2(x, y);
+    let st = Stroke::new(1.6, col);
+    ui.painter().add(Shape::closed_line(
+        vec![
+            pt(-h, -h),
+            pt(h * 0.45, -h),
+            pt(h, -h * 0.45),
+            pt(h, h),
+            pt(-h, h),
+        ],
+        st,
+    ));
+    ui.painter().rect_filled(
+        Rect::from_min_size(pt(-h * 0.5, -h), vec2(h * 0.9, h * 0.6)),
+        0,
+        col,
+    );
+    ui.painter().rect_stroke(
+        Rect::from_min_size(pt(-h * 0.6, h * 0.15), vec2(h * 1.2, h * 0.85)),
+        0,
+        st,
+        StrokeKind::Inside,
+    );
+}
+
+/// A die showing five: Random.
+fn die_icon(ui: &Ui, c: Pos2, size: f32, col: Color32) {
+    ui.painter().rect_stroke(
+        Rect::from_center_size(c, vec2(size, size)),
+        3,
+        Stroke::new(1.6, col),
+        StrokeKind::Inside,
+    );
+    let d = size * 0.26;
+    for (dx, dy) in [(-d, -d), (d, -d), (0., 0.), (-d, d), (d, d)] {
+        ui.painter()
+            .circle_filled(c + vec2(dx, dy), size * 0.085, col);
+    }
 }
 
 fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view: &mut View) {
@@ -273,7 +318,7 @@ fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view:
         [at.p(rule, cy - 13.), at.p(rule, cy + 13.)],
         Stroke::new(1., INK.gamma_multiply(0.45)),
     );
-    view.tag_right = spacekidlabs(ui, at.p(rule + 11., cy), 0.38, INK, INK) - at.0.x;
+    spacekidlabs(ui, at.p(rule + 11., cy), 0.38, INK, INK);
 
     header(ui, &at, setter, p, view);
 
@@ -357,7 +402,6 @@ fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view:
             INK,
         );
     }
-    line_switch(ui, setter, p, at.r([512., BOX_Y + 6., 144., 24.]));
     let phone = p.line.value() == LineKind::Phone;
     let pct = |f: &FloatParam| format!("{:.0} %", f.value());
     let knobs: [(&FloatParam, &str, f32, Color32, String, &str); 8] = [
@@ -445,55 +489,57 @@ fn resolution_text(v: f32, phone: bool) -> String {
     format!("{}/{len} dots", crate::fax::dots_for(v / 100., len, rate))
 }
 
-/// FAX | PHONE.
+/// FAX | PHONE: one white panel, the chosen side an inset ink pill. Click anywhere to flip.
 fn line_switch(ui: &Ui, setter: &ParamSetter, p: &FaxParams, rect: Rect) {
-    let now = p.line.value();
+    let phone = p.line.value() == LineKind::Phone;
+    let resp = ui.interact(rect, Id::new("line"), Sense::click());
     let half = rect.width() / 2.;
-    for (i, (kind, label, hint)) in [
-        (
-            LineKind::Fax,
-            "FAX",
-            "A wide fax line: the whole sound, faxed",
-        ),
-        (
-            LineKind::Phone,
-            "PHONE",
-            "Squeezed through an 8 kHz phone line first: narrow and gritty",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = Rect::from_min_size(
-            rect.min + vec2(half * i as f32, 0.),
-            vec2(half, rect.height()),
-        );
-        let resp = ui.interact(r, Id::new(("line", i)), Sense::click());
-        let on = now == kind;
-        ui.painter().rect(
-            r,
-            4,
-            if on {
-                CORAL
-            } else if resp.hovered() {
-                Color32::WHITE
-            } else {
-                PANEL
-            },
-            Stroke::new(1.5, INK),
-            StrokeKind::Inside,
-        );
-        mono(ui, r.center(), Align2::CENTER_CENTER, label, 10.5, INK);
+    let halves = [
+        Rect::from_min_size(rect.min, vec2(half, rect.height())),
+        Rect::from_min_size(rect.min + vec2(half, 0.), vec2(half, rect.height())),
+    ];
+    ui.painter().rect(
+        rect,
+        6,
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if resp.clicked() && !on {
-            setter.begin_set_parameter(&p.line);
-            setter.set_parameter(&p.line, kind);
-            setter.end_set_parameter(&p.line);
-        }
-        resp.on_hover_text(hint);
+            PANEL
+        } else {
+            Color32::WHITE
+        },
+        Stroke::new(1.5, INK),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .rect_filled(halves[phone as usize].shrink(3.), 4, INK);
+    for (i, label) in ["FAX", "PHONE"].into_iter().enumerate() {
+        let on = i == phone as usize;
+        mono(
+            ui,
+            halves[i].center(),
+            Align2::CENTER_CENTER,
+            label,
+            10.5,
+            if on { BG } else { INK },
+        );
     }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        let to = if phone {
+            LineKind::Fax
+        } else {
+            LineKind::Phone
+        };
+        setter.begin_set_parameter(&p.line);
+        setter.set_parameter(&p.line, to);
+        setter.end_set_parameter(&p.line);
+    }
+    resp.on_hover_text(if phone {
+        "PHONE: squeezed through an 8 kHz phone line first, narrow and gritty. Click for FAX."
+    } else {
+        "FAX: a wide fax line, the whole sound faxed. Click for PHONE."
+    });
 }
 
 fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut View) {
@@ -511,48 +557,6 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
         clean.clone()
     };
 
-    // ‹ name ›
-    // The preset box starts after the logo (or at 420) and keeps its right end.
-    let start = PRESET[0].max(view.tag_right + 14.);
-    let box_r = at.r([start, PRESET[1], PRESET[0] + PRESET[2] - start, PRESET[3]]);
-    ui.painter().rect(
-        box_r,
-        4,
-        Color32::WHITE,
-        Stroke::new(1.5, INK),
-        StrokeKind::Inside,
-    );
-    let prev = ui.interact(
-        Rect::from_min_size(box_r.min, vec2(30., box_r.height())),
-        Id::new("prev"),
-        Sense::click(),
-    );
-    let next = ui.interact(
-        Rect::from_min_size(box_r.right_top() - vec2(30., 0.), vec2(30., box_r.height())),
-        Id::new("next"),
-        Sense::click(),
-    );
-    let mid = ui.interact(
-        box_r.shrink2(vec2(30., 0.)),
-        Id::new("preset"),
-        Sense::click(),
-    );
-    for (r, s) in [(&prev, "‹"), (&next, "›")] {
-        ui.painter().text(
-            r.rect.center(),
-            Align2::CENTER_CENTER,
-            s,
-            FontId::proportional(18.),
-            if r.hovered() { RED } else { INK },
-        );
-    }
-    ui.painter().text(
-        box_r.center(),
-        Align2::CENTER_CENTER,
-        &shown,
-        FontId::proportional(14.),
-        if mid.hovered() { RED } else { INK },
-    );
     let names: Vec<String> = FACTORY
         .iter()
         .map(|q| q.name.to_string())
@@ -563,6 +567,72 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
         (idx.map_or(if d > 0 { -1 } else { 0 }, |i| i as isize) + d)
             .rem_euclid(names.len() as isize) as usize
     };
+
+    // ‹ name ›: the preset slip, centred on the window
+    let count = match idx {
+        Some(i) if i < FACTORY.len() => format!("FACTORY · {} / {}", i + 1, FACTORY.len()),
+        Some(i) => format!(
+            "YOURS · {} / {}",
+            i + 1 - FACTORY.len(),
+            names.len() - FACTORY.len()
+        ),
+        None => "NO PRESET".to_string(),
+    };
+    let box_r = at.r(PRESET);
+    ui.painter().rect(
+        box_r,
+        6,
+        Color32::WHITE,
+        Stroke::new(1.5, INK),
+        StrokeKind::Inside,
+    );
+    let c = box_r.center();
+    mono(
+        ui,
+        pos2(c.x, box_r.min.y + 12.),
+        Align2::CENTER_CENTER,
+        &count,
+        8.5,
+        MUTED,
+    );
+    let prev = ui.interact(
+        Rect::from_min_size(box_r.min, vec2(34., box_r.height())),
+        Id::new("prev"),
+        Sense::click(),
+    );
+    let next = ui.interact(
+        Rect::from_min_size(box_r.right_top() - vec2(34., 0.), vec2(34., box_r.height())),
+        Id::new("next"),
+        Sense::click(),
+    );
+    let mid = ui.interact(
+        box_r.shrink2(vec2(34., 0.)),
+        Id::new("preset"),
+        Sense::click(),
+    );
+    ui.painter().text(
+        pos2(c.x, box_r.min.y + 29.),
+        Align2::CENTER_CENTER,
+        &shown,
+        FontId::proportional(17.),
+        if mid.hovered() { RED } else { INK },
+    );
+    for (r, s) in [(&prev, "‹"), (&next, "›")] {
+        ui.painter().text(
+            r.rect.center(),
+            Align2::CENTER_CENTER,
+            s,
+            FontId::proportional(20.),
+            if r.hovered() { RED } else { INK },
+        );
+    }
+    for r in [&prev, &next, &mid] {
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+    }
+
+    line_switch(ui, setter, p, at.r(LINE_SW));
     if prev.clicked() {
         load(setter, p, view, step(-1));
     }
@@ -577,14 +647,17 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
             Popup::Menu
         };
     }
-    if button(ui, at.r(SAVE), "save", "SAVE").clicked() {
+    if icon_button(ui, at.r(SAVE), "save", floppy_icon)
+        .on_hover_text("Save preset")
+        .clicked()
+    {
         view.popup = Popup::Save(if FACTORY.iter().any(|q| q.name == clean) {
             String::new()
         } else {
             clean.clone()
         });
     }
-    if button(ui, at.r(RANDOM), "random", "RANDOM")
+    if icon_button(ui, at.r(RANDOM), "random", die_icon)
         .on_hover_text("A new line: random scanner and phone line knobs")
         .clicked()
     {
@@ -826,30 +899,25 @@ fn knob(
         setter.set_parameter(p, p.default_plain_value());
         setter.end_set_parameter(p);
     }
+    // The dots are the value: up to it they grow and take the section colour, the rest stay faint.
     let v = p.unmodulated_normalized_value();
     let start = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
     let r = 26.;
     let painter = ui.painter();
+    let at = |a: f32, rr: f32| center + vec2(a.cos(), a.sin()) * rr;
     for i in 0..=24 {
-        let a = start + sweep * i as f32 / 24.;
-        painter.circle_filled(center + vec2(a.cos(), a.sin()) * (r + 6.), 0.9, INK);
+        let f = i as f32 / 24.;
+        let dot = at(start + sweep * f, r + 6.);
+        if v > 0.005 && f <= v + 0.001 {
+            painter.circle(dot, 2.2, color, Stroke::new(0.8, INK));
+        } else {
+            painter.circle_filled(dot, 1.1, INK.gamma_multiply(0.3));
+        }
     }
-    let arc: Vec<Pos2> = (0..=40)
-        .map(|i| start + sweep * v.max(0.001) * i as f32 / 40.)
-        .map(|a| center + vec2(a.cos(), a.sin()) * (r + 3.))
-        .collect();
-    painter.add(Shape::line(arc.clone(), Stroke::new(5., INK)));
-    painter.add(Shape::line(arc, Stroke::new(3., color)));
-    painter.circle(center, r - 2., Color32::WHITE, Stroke::new(1.5, INK));
+    painter.circle(center, r - 1., Color32::WHITE, Stroke::new(1.5, INK));
     let a = start + sweep * v;
-    painter.line_segment(
-        [
-            center + vec2(a.cos(), a.sin()) * 8.,
-            center + vec2(a.cos(), a.sin()) * (r - 6.),
-        ],
-        Stroke::new(2.5, INK),
-    );
+    painter.line_segment([at(a, 6.), at(a, r - 3.)], Stroke::new(2.5, INK));
     let active = response.dragged() || response.hovered();
     mono(
         ui,
@@ -955,10 +1023,14 @@ fn spacekidlabs(ui: &Ui, at: Pos2, s: f32, accent: Color32, ink: Color32) -> f32
             p(40. + 24. * (3. * t).cos(), 40. + 24. * (2. * t).sin())
         })
         .collect();
-    ui.painter().add(Shape::line(mark, Stroke::new(1.25, accent)));
+    ui.painter()
+        .add(Shape::line(mark, Stroke::new(1.25, accent)));
     let mut right = at.x;
     // (text, size, pitch per letter, baseline, colour), in logo units; Space Mono's advance is 0.612 em.
-    for (word, size, track, base, colour) in [("SPACEKID", 32., 0.1, 41.92, ink), ("LABS", 16., 1.15, 61.12, accent)] {
+    for (word, size, track, base, colour) in [
+        ("SPACEKID", 32., 0.1, 41.92, ink),
+        ("LABS", 16., 1.15, 61.12, accent),
+    ] {
         let pitch = size * (0.612 + track);
         for (i, c) in word.chars().enumerate() {
             let g = ui.painter().layout_no_wrap(
@@ -966,7 +1038,11 @@ fn spacekidlabs(ui: &Ui, at: Pos2, s: f32, accent: Color32, ink: Color32) -> f32
                 FontId::new(size * s, FontFamily::Name("mono".into())),
                 colour,
             );
-            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0., |gl| gl.pos.y);
+            let baseline = g
+                .rows
+                .first()
+                .and_then(|r| r.glyphs.first())
+                .map_or(0., |gl| gl.pos.y);
             let pos = p(91.2 + pitch * i as f32, base) - vec2(0., baseline);
             right = right.max(pos.x + g.size().x);
             ui.painter().galley(pos, g, colour);
