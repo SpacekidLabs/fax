@@ -29,7 +29,6 @@ const CORAL: Color32 = Color32::from_rgb(255, 165, 132);
 const MINT: Color32 = Color32::from_rgb(166, 244, 183);
 const RED: Color32 = Color32::from_rgb(214, 84, 60);
 /// The SpaceKidLabs logo's orange.
-const ORANGE: Color32 = Color32::from_rgb(255, 170, 0);
 // Thermal paper and its ink.
 const PAPER: Color32 = Color32::from_rgb(246, 245, 240);
 const THERMAL: Color32 = Color32::from_rgb(38, 42, 56);
@@ -62,7 +61,7 @@ struct View {
     /// The preset as loaded, to tell when a knob has moved since.
     loaded: Option<Preset>,
     rng: crate::fax::Rng,
-    /// Where the version ends: the preset box starts after it.
+    /// Where the logo ends: the preset box starts after it.
     tag_right: f32,
     #[cfg(feature = "demo")]
     demo_applied: bool,
@@ -260,7 +259,7 @@ fn button(ui: &Ui, rect: Rect, id: &str, label: &str) -> Response {
 fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view: &mut View) {
     let at = At(ui.max_rect().min.to_vec2());
 
-    // ---- title, a hairline, the SpaceKidLabs logo (orange mark and LABS, logo round pick B)
+    // ---- title, a hairline, the SpaceKidLabs logo in one ink colour, nothing after it
     let cy = 33.;
     let fax = ui.painter().text(
         at.p(30., cy),
@@ -274,16 +273,7 @@ fn show(ui: &mut Ui, setter: &ParamSetter, p: &FaxParams, shared: &Shared, view:
         [at.p(rule, cy - 13.), at.p(rule, cy + 13.)],
         Stroke::new(1., INK.gamma_multiply(0.45)),
     );
-    let ver_x = spacekidlabs(ui, at.p(rule + 11., cy), 0.38, ORANGE, INK) - at.0.x + 16.;
-    let ver = mono(
-        ui,
-        at.p(ver_x, cy),
-        Align2::LEFT_CENTER,
-        &format!("V{}", env!("CARGO_PKG_VERSION")),
-        8.5,
-        MUTED,
-    );
-    view.tag_right = ver.max.x - at.0.x;
+    view.tag_right = spacekidlabs(ui, at.p(rule + 11., cy), 0.38, INK, INK) - at.0.x;
 
     header(ui, &at, setter, p, view);
 
@@ -522,7 +512,7 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
     };
 
     // ‹ name ›
-    // The preset box starts after the version (or at 420) and keeps its right end.
+    // The preset box starts after the logo (or at 420) and keeps its right end.
     let start = PRESET[0].max(view.tag_right + 14.);
     let box_r = at.r([start, PRESET[1], PRESET[0] + PRESET[2] - start, PRESET[3]]);
     ui.painter().rect(
