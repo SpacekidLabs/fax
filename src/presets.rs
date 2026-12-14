@@ -160,20 +160,69 @@ pub struct Entry {
     pub preset: Preset,
 }
 
+/// An absolute path from the environment.
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// The home folder other hosts see. A sandboxed Mac host (GarageBand) sets HOME to its
+/// container, `~/Library/Containers/<app>/Data`; presets saved there would not show up in any
+/// other host, so the real home is used whenever the sandbox lets the plugin see its
+/// `Library/Audio`.
+fn mac_home(home: PathBuf) -> PathBuf {
+    let in_container = home.ends_with("Data")
+        && home
+            .ancestors()
+            .nth(2)
+            .is_some_and(|c| c.ends_with("Library/Containers"));
+    match home.ancestors().nth(4) {
+        Some(real) if in_container && real.join("Library/Audio").is_dir() => real.to_path_buf(),
+        _ => home,
+    }
+}
+
+/// The data folder other hosts see. Inside a Flatpak, XDG_DATA_HOME is the app's own
+/// `~/.var/app/<id>/data`; presets saved there would not show up in other hosts, so the
+/// host's folder is used whenever the sandbox lets the plugin see it.
+fn linux_data_home() -> Option<PathBuf> {
+    let home_data = || env_path("HOME").map(|h| h.join(".local/share"));
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        if let Some(host) = env_path("HOST_XDG_DATA_HOME")
+            .or_else(home_data)
+            .filter(|d| d.is_dir())
+        {
+            return Some(host);
+        }
+    }
+    env_path("XDG_DATA_HOME").or_else(home_data)
+}
+
+/// Windows can't make a file whose name up to the first dot is CON, PRN, AUX, NUL, COM1–COM9
+/// or LPT1–LPT9, whatever follows; such a name gets a `_` in front.
+fn windows_safe(stem: &str) -> String {
+    let first = stem.split('.').next().unwrap_or_default();
+    let first = first.trim_end().to_ascii_uppercase();
+    let numbered = first.len() == 4
+        && (first.starts_with("COM") || first.starts_with("LPT"))
+        && matches!(first.as_bytes()[3], b'1'..=b'9');
+    if numbered || matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        format!("_{stem}")
+    } else {
+        stem.to_owned()
+    }
+}
+
 /// `~/Library/Audio/Presets/SpaceKidLabs/FAX` on macOS,
 /// `%APPDATA%\Audio\Presets\SpaceKidLabs\FAX` on Windows,
 /// `~/.local/share/SpaceKidLabs/FAX/Presets` elsewhere.
 fn user_folder() -> Option<PathBuf> {
-    let var = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
     if cfg!(target_os = "macos") {
-        var("HOME").map(|h| h.join("Library/Audio/Presets/SpaceKidLabs/FAX"))
+        env_path("HOME").map(|h| mac_home(h).join("Library/Audio/Presets/SpaceKidLabs/FAX"))
     } else if cfg!(target_os = "windows") {
-        var("APPDATA")
-            .or_else(|| var("USERPROFILE").map(|u| u.join("AppData").join("Roaming")))
+        env_path("APPDATA")
+            .or_else(|| env_path("USERPROFILE").map(|u| u.join("AppData").join("Roaming")))
             .map(|a| {
                 a.join("Audio")
                     .join("Presets")
@@ -181,9 +230,7 @@ fn user_folder() -> Option<PathBuf> {
                     .join("FAX")
             })
     } else {
-        var("XDG_DATA_HOME")
-            .or_else(|| var("HOME").map(|h| h.join(".local/share")))
-            .map(|d| d.join("SpaceKidLabs/FAX/Presets"))
+        linux_data_home().map(|d| d.join("SpaceKidLabs/FAX/Presets"))
     }
 }
 
@@ -252,10 +299,23 @@ impl Library {
                 }
             })
             .collect();
+        let file = file.trim();
+        let file = if cfg!(windows) {
+            windows_safe(file)
+        } else {
+            file.to_owned()
+        };
         let dir = self.dir.clone()?;
-        fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("{}.{EXTENSION}", file.trim()));
-        fs::write(&path, to_json(&name, p)).ok()?;
+        let path = dir.join(format!("{file}.{EXTENSION}"));
+        // Written beside the target first, so a failed save leaves the old file whole.
+        let partial = path.with_extension("partial");
+        let saved = fs::create_dir_all(&dir)
+            .and_then(|_| fs::write(&partial, to_json(&name, p)))
+            .and_then(|_| fs::rename(&partial, &path));
+        if saved.is_err() {
+            let _ = fs::remove_file(&partial);
+            return None;
+        }
         self.refresh();
         self.entries.iter().position(|e| e.path == path)
     }
@@ -266,6 +326,28 @@ mod tests {
     use super::*;
     use crate::engine::{Controls, Engine};
     use crate::fax::{Rng, Settings};
+
+    #[test]
+    fn windows_reserved_names_get_a_prefix() {
+        assert_eq!(windows_safe("con"), "_con");
+        assert_eq!(windows_safe("Nul.old"), "_Nul.old");
+        assert_eq!(windows_safe("COM7"), "_COM7");
+        assert_eq!(windows_safe("COM0"), "COM0");
+        assert_eq!(windows_safe("Console"), "Console");
+        assert_eq!(windows_safe("Ñandú"), "Ñandú");
+    }
+
+    #[test]
+    fn a_mac_sandbox_container_leads_back_to_the_real_home() {
+        let real = std::env::temp_dir().join(format!("skl-home-{}", std::process::id()));
+        let container = real.join("Library/Containers/com.apple.garageband10/Data");
+        fs::create_dir_all(&container).unwrap();
+        assert_eq!(mac_home(container.clone()), container, "no Library/Audio to see");
+        fs::create_dir_all(real.join("Library/Audio")).unwrap();
+        assert_eq!(mac_home(container), real);
+        assert_eq!(mac_home(real.clone()), real);
+        let _ = fs::remove_dir_all(&real);
+    }
 
     /// A preset's sound on a noisy chord: a few numbers that describe it.
     fn sound(p: &Preset) -> Vec<f32> {

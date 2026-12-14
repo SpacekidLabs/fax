@@ -294,7 +294,7 @@ mod tests {
     }
 
     fn noise(t: usize) -> f32 {
-        let mut r = crate::fax::Rng::new(t as u32 * 2_654_435_761 + 1);
+        let mut r = crate::fax::Rng::new((t as u32).wrapping_mul(2_654_435_761).wrapping_add(1));
         (r.uniform() - 0.5) * 0.5
     }
 
