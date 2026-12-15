@@ -680,33 +680,38 @@ fn header(ui: &mut Ui, at: &At, setter: &ParamSetter, p: &FaxParams, view: &mut 
                         .inner_margin(8.)
                         .show(ui, |ui| {
                             ui.set_width(box_r.width() - 16.);
-                            for (i, n) in names.iter().enumerate() {
-                                if i == FACTORY.len() {
-                                    ui.separator();
-                                    ui.label(
-                                        RichText::new("YOURS")
-                                            .family(FontFamily::Monospace)
-                                            .size(9.)
-                                            .color(MUTED),
-                                    );
-                                }
-                                let r = ui.add(
-                                    Label::new(
-                                        RichText::new(n).size(13.).color(if Some(i) == idx {
-                                            RED
-                                        } else {
-                                            INK
-                                        }),
-                                    )
-                                    .sense(Sense::click()),
-                                );
-                                if r.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if r.clicked() {
-                                    pick = Some(i);
-                                }
-                            }
+                            // A long list scrolls instead of running off the bottom of the window.
+                            let room = ctx.screen_rect().bottom() - box_r.bottom() - 30.;
+                            ScrollArea::vertical()
+                                .max_height(room.max(120.))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (i, n) in names.iter().enumerate() {
+                                        if i == FACTORY.len() {
+                                            ui.separator();
+                                            ui.label(
+                                                RichText::new("YOURS")
+                                                    .family(FontFamily::Monospace)
+                                                    .size(9.)
+                                                    .color(MUTED),
+                                            );
+                                        }
+                                        let r = ui.add(
+                                            Label::new(
+                                                RichText::new(n)
+                                                    .size(13.)
+                                                    .color(if Some(i) == idx { RED } else { INK }),
+                                            )
+                                            .sense(Sense::click()),
+                                        );
+                                        if r.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if r.clicked() {
+                                            pick = Some(i);
+                                        }
+                                    }
+                                });
                         });
                 });
             if let Some(i) = pick {
