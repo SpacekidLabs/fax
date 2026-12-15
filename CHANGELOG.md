@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 (2026-12-15)
+
+Preset fixes.
+
+- The preset menu scrolls when it is longer than the window. Before, a long list of your own presets ran off the bottom.
+- Presets are saved in the same folder in sandboxed hosts (GarageBand) and Flatpak hosts.
+- Windows: names like CON or COM1 can be saved.
+- A failed save no longer loses the preset.
+- The update banner asks for this system's build.
+
 ## 0.2.0 (2026-12-14)
 
 A new look.
