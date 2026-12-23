@@ -90,7 +90,7 @@ pub fn create(p: Arc<FaxParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>>
             view,
             UpdateCheck::new("fax", "FAX", env!("CARGO_PKG_VERSION")),
         ),
-        |ctx, _| style(ctx),
+        |ctx, (view, _)| opened(ctx, view),
         move |ctx, setter, (view, update)| {
             ctx.request_repaint_after(Duration::from_millis(30));
             let zoom = zoom_for(window.size().0);
@@ -145,6 +145,13 @@ fn find(library: &Library, name: &str) -> Option<Preset> {
                 .find(|e| e.name == name)
                 .map(|e| e.preset.clone())
         })
+}
+
+/// Each time the window opens. The host closes it and opens another, with an egui context of its own, but what
+/// this plugin keeps for its window stays: pictures made for the old window aren't in the new one, so they are made again.
+fn opened(ctx: &Context, view: &mut View) {
+    view.paper = [None, None];
+    style(ctx);
 }
 
 fn style(ctx: &Context) {

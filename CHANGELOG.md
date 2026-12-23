@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 (2026-12-23)
+
+A fix for the window. The sound is the same.
+
+- The window comes back whole when you close it and open it again. Before, the paper picture was missing.
+
 ## 0.2.2 (2026-12-22)
 
 Fixes for the AU (Logic Pro, GarageBand, Ableton Live). The sound is the same.
