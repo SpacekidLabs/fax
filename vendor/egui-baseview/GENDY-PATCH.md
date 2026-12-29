@@ -14,3 +14,7 @@ egui's zoom factor (`Context::set_zoom_factor`) is honoured: the screen rect, po
 DATAMOS adds one more change: drag and drop. baseview's `DragEntered` / `DragMoved` / `DragDropped` mouse events (which upstream ignored) become egui's `hovered_files` and `dropped_files`, and a drag carrying files is accepted as a copy, so a sample can be dropped on the editor.
 
 Windows keyboard focus: the window takes focus only while a text field is being edited and hands it back to the host window afterwards (`src/windows_focus.rs`), so the DAW keeps the spacebar and the computer keyboard. Upstream's `windows_keyboard_workaround` grabbed focus after every click.
+
+# Pace patch
+
+The window is no longer worked out and drawn on every tick of its timer (66 times a second). `src/pace.rs` decides: at once after the mouse, a key, a drop or a resize; as fast as the editor asks while the picture changes; about ten times a second once nothing has moved for 0.4 s. A picture that didn't change goes to the GPU only twice a second. The vendored nih_plug_egui no longer asks for a redraw on every tick. Tests: `cargo test -p egui-baseview`.
