@@ -4,6 +4,8 @@
 
 Fixes only. The sound is the same, and your projects and presets work as before.
 
+- Clicking, scrolling, typing or closing the window at the exact moment a knob moves can no longer crash the DAW.
+- Two presets with almost the same name, such as “a?b” and “a_b”, are now both kept. Before, saving one could replace the other.
 - In the AU (Logic Pro, GarageBand, Ableton Live), the DAW now shows the right knob values after a project loads. Before, it could show the ones from before. The sound was right all along.
 - In the AU, knob moves from the DAW always arrive. Before, some could get lost while sound was playing, one made just before saving could be missing from the project, and one made just before loading could change the loaded project.
 - Removing the plugin while it still has work waiting in the background can no longer crash the DAW. This was mostly a risk in the VST3 on Linux.

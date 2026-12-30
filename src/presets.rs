@@ -5,7 +5,7 @@ use crate::FaxParams;
 use nih_plug::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
@@ -276,6 +276,28 @@ impl Library {
         self.entries.sort_by_key(|e| e.name.to_lowercase());
     }
 
+    /// The file for this name: the one it has, or the first free one. Different names can ask for the
+    /// same file ("a?b" and "a_b"); the second one gets a number, so neither is lost.
+    fn path_for(&self, dir: &Path, name: &str, file: &str) -> PathBuf {
+        if let Some(e) = self.entries.iter().find(|e| e.name == name && e.path.parent() == Some(dir)) {
+            return e.path.clone();
+        }
+        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+        let mut n = 1;
+        loop {
+            let path = dir.join(if n == 1 { format!("{file}.{EXTENSION}") } else { format!("{file} {n}.{EXTENSION}") });
+            if !path.exists() {
+                return path;
+            }
+            // Only the case differs: on most Macs and on Windows that is the same file.
+            let same = |e: &&Entry| lower(&e.path) == lower(&path) && e.name.to_lowercase() == name.to_lowercase();
+            if let Some(e) = self.entries.iter().find(same) {
+                return e.path.clone();
+            }
+            n += 1;
+        }
+    }
+
     /// Saves (replacing one of the same name); returns its index.
     pub fn save(&mut self, name: &str, p: &Preset) -> Option<usize> {
         let name: String = name
@@ -306,7 +328,8 @@ impl Library {
             file.to_owned()
         };
         let dir = self.dir.clone()?;
-        let path = dir.join(format!("{file}.{EXTENSION}"));
+        self.refresh();
+        let path = self.path_for(&dir, &name, &file);
         // Written beside the target first, so a failed save leaves the old file whole.
         let partial = path.with_extension("partial");
         let saved = fs::create_dir_all(&dir)
@@ -425,5 +448,27 @@ mod tests {
     fn junk_files_are_ignored() {
         assert!(from_json("{}").is_none());
         assert!(from_json(r#"{"format":"ferro-preset","version":1,"name":"x"}"#).is_none());
+    }
+
+    /// fax#17: "a?b" and "a_b" are the same file name.
+    #[test]
+    fn names_that_share_a_file_name_are_both_kept() {
+        let dir = std::env::temp_dir().join(format!("skl-clash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut l = Library::at(&dir);
+        let names = |l: &Library| l.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        for name in ["a_b", "a?b", "a*b"] {
+            let i = l.save(name, &FACTORY[0]).unwrap();
+            assert_eq!(l.entries[i].name, name);
+        }
+        assert_eq!(l.entries.len(), 3, "{:?}", names(&l));
+        // The same name again replaces its own, and nothing else.
+        for name in ["a?b", "a_b", "a*b"] {
+            let i = l.save(name, &FACTORY[1]).unwrap();
+            let (e, wanted) = (&l.entries[i], FACTORY[1].clone());
+            assert_eq!((e.name.as_str(), &e.preset), (name, &Preset { name: e.preset.name.clone(), ..wanted }));
+        }
+        assert_eq!(l.entries.len(), 3, "{:?}", names(&l));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
